@@ -23,6 +23,8 @@ final class AppAudioItem: Identifiable {
     @ObservationIgnored var outputDeviceID: AudioDeviceID?
     /// The output device whose saved settings are applied, when per-device memory is on.
     @ObservationIgnored var settingsDeviceUID: String?
+    /// Keeps an active processing tap alive briefly when the user drags through 100% so crossing unity never blips.
+    @ObservationIgnored var processingGraceUntil: Date?
 
     let renderState: TapRenderState
     let meter: LevelMeter
@@ -53,6 +55,11 @@ final class AppAudioItem: Identifiable {
         isPlaying || stoppedPlayingAt != nil
     }
 
+    /// True when the app actually needs audio interception (non-unity volume, mute, EQ, or custom routing).
+    var needsProcessing: Bool {
+        isMuted || abs(volume - 1) > 0.0005 || hasEqualizer || routedDeviceUID != nil
+    }
+
     func apply(_ setting: AppVolumeSetting) {
         volume = min(TapRenderState.maxGain, max(0, setting.volume))
         isMuted = setting.isMuted
@@ -80,5 +87,20 @@ final class AppAudioItem: Identifiable {
         }
         guard let stoppedPlayingAt else { return false }
         return date.timeIntervalSince(stoppedPlayingAt) < grace
+    }
+
+    /// The tap mode this app needs right now:
+    /// - `.process` when volume/mute/EQ/routing is active (or within the settle grace after returning to 100%)
+    /// - `.monitorOnly` (`.unmuted`, zero audio interruption, zero resampling) when untouched & playing while panel is open
+    /// - `nil` (zero CPU, zero tap) when untouched and panel is closed
+    func desiredTapMode(at date: Date, grace: TimeInterval, isPanelVisible: Bool) -> TapMode? {
+        guard needsTap(at: date, grace: grace) else { return nil }
+        if needsProcessing {
+            return .process
+        }
+        if let processingGraceUntil, date < processingGraceUntil {
+            return .process
+        }
+        return isPanelVisible && isPlaying ? .monitorOnly : nil
     }
 }

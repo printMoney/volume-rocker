@@ -5,10 +5,10 @@ import SwiftUI
 struct DeviceSectionView: View {
     let controller: DefaultDeviceController
     let devices: [AudioDevice]
+    @Binding var isExpanded: Bool
     let onSelect: (AudioDevice) -> Void
 
-    @State private var isExpanded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHeaderHovered = false
 
     private var isOutput: Bool {
         controller.direction == .output
@@ -25,56 +25,70 @@ struct DeviceSectionView: View {
         return controller.isMuted || controller.volume <= 0.001 ? "mic.slash.fill" : "mic.fill"
     }
 
+    private var percentText: String {
+        controller.isMuted ? String(localized: "Muted") : controller.volume.formatted(.percent.precision(.fractionLength(0)))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            header
+            VStack(alignment: .leading, spacing: 6) {
+                header
 
-            HStack(spacing: 8) {
-                MuteButton(
-                    isMuted: controller.isMuted,
-                    symbol: muteSymbol,
-                    label: title,
-                    action: { controller.setMuted(!controller.isMuted) }
-                )
-                .disabled(!controller.hasMuteControl)
+                HStack(spacing: 8) {
+                    MuteButton(
+                        isMuted: controller.isMuted,
+                        symbol: muteSymbol,
+                        label: title,
+                        action: { controller.setMuted(!controller.isMuted) }
+                    )
+                    .disabled(!controller.hasMuteControl)
 
-                Slider(
-                    value: Binding(get: { Double(controller.volume) }, set: { controller.setVolume(Float($0)) }),
-                    in: 0 ... 1
-                ) {
-                    isOutput ? Text("Output Volume") : Text("Input Volume")
+                    Slider(
+                        value: Binding(get: { Double(controller.volume) }, set: { controller.setVolume(Float($0)) }),
+                        in: 0 ... 1
+                    ) {
+                        isOutput ? Text("Output Volume") : Text("Input Volume")
+                    }
+                    .labelsHidden()
+                    .accessibilityValue(Text(controller.volume, format: .percent.precision(.fractionLength(0))))
+                    .disabled(!controller.hasVolumeControl)
                 }
-                .labelsHidden()
-                .accessibilityValue(Text(controller.volume, format: .percent.precision(.fractionLength(0))))
-                .disabled(!controller.hasVolumeControl)
-            }
 
-            if !controller.hasVolumeControl, controller.isAvailable {
-                Text("This device’s volume can’t be changed from the Mac.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if !controller.hasVolumeControl, controller.isAvailable {
+                    Text("This device’s volume can’t be changed from the Mac.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
+            .layoutPriority(1)
 
             if isExpanded {
-                VStack(spacing: 2) {
-                    ForEach(devices) { device in
-                        DeviceRow(
-                            device: device,
-                            direction: controller.direction,
-                            isSelected: device.id == controller.deviceID,
-                            action: { onSelect(device) }
-                        )
+                FittingScrollLayout(maxHeight: 200) {
+                    ScrollView {
+                        VStack(spacing: 2) {
+                            ForEach(devices) { device in
+                                DeviceRow(
+                                    device: device,
+                                    direction: controller.direction,
+                                    isSelected: device.id == controller.deviceID,
+                                    action: { onSelect(device) }
+                                )
+                            }
+                        }
                     }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.automatic)
                 }
                 .padding(.top, 2)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .clipped()
+                .transition(.opacity)
             }
         }
     }
 
     private var header: some View {
         Button {
-            withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.1)) { isExpanded.toggle() }
+            isExpanded.toggle()
         } label: {
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -86,14 +100,30 @@ struct DeviceSectionView: View {
                         .lineLimit(1)
                 }
                 Spacer()
+                if controller.hasVolumeControl {
+                    Text(percentText)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 34, alignment: .trailing)
+                        .accessibilityHidden(true)
+                }
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(isHeaderHovered ? AnyShapeStyle(.quaternary.opacity(0.6)) : AnyShapeStyle(.clear))
+            )
+            .padding(.horizontal, -6)
+            .padding(.vertical, -4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { isHeaderHovered = $0 }
         .accessibilityLabel(isOutput ? Text("Output device") : Text("Input device"))
         .accessibilityValue(Text(controller.deviceName))
         .accessibilityHint(isExpanded ? Text("Hides the device list") : Text("Shows devices you can switch to"))

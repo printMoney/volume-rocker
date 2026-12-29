@@ -82,12 +82,14 @@ struct EqualizerProcessingTests {
         let state = TapRenderState(gain: 1)
         state.setSampleRate(48000)
         state.setEqualizer([6, 6, 6, 6, 6, 6, 6, 6, 6, 6])
+        #expect(state.isEqualizerActive)
         let output = TestBufferList([(2, 512)])
         render(state, input: sineBlock(0, frequency: 1000, amplitude: 0.1), output: output)
         state.setEqualizer(nil)
         for block in 1 ..< 40 {
             render(state, input: sineBlock(block, frequency: 1000, amplitude: 0.1), output: output)
         }
+        #expect(!state.isEqualizerActive)
         #expect(abs(loudest(output) - 0.1) < 0.003)
     }
 }

@@ -185,6 +185,7 @@ Quit it from the panel (power button) and drag it to the Trash. Its settings liv
 
 ## Credits
 
+- **Authors & AI collaborators:** [printMoney](https://github.com/printMoney), Claude (Anthropic), and Antigravity / Gemini (Google DeepMind)
 - [Sparkle](https://sparkle-project.org) for updates
 - [KeyboardShortcuts](https://github.com/sindresorhus/KeyboardShortcuts) by Sindre Sorhus
 - Equalizer filters from Robert Bristow-Johnson's *Audio EQ Cookbook*

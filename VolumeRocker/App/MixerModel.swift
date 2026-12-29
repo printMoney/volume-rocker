@@ -9,6 +9,8 @@ import Observation
 final class MixerModel {
     /// How long a tap stays alive after an app goes quiet.
     static let idleGrace: TimeInterval = 30
+    /// How long an active tap stays alive after returning to 100%/flat so sliding through 100% never blips.
+    static let processingReleaseDelay: TimeInterval = 2
     /// How long to wait after wake before rebuilding taps, so devices (especially Bluetooth) can reconnect.
     static let wakeDelay: Duration = .seconds(2)
 
@@ -76,6 +78,8 @@ final class MixerModel {
     @ObservationIgnored private var syncInFlight = false
     @ObservationIgnored private var syncPending = false
     @ObservationIgnored private var isStarted = false
+    /// True while the mixer panel is open on screen (enables peak metering and monitor-only taps).
+    @ObservationIgnored private(set) var isPanelVisible = false
     /// True while the Mac sleeps: all taps are released so apps play normally and devices can sleep.
     @ObservationIgnored private var isSuspended = false
     /// Bumped to rebuild every tap (after wake or an audio system restart).
@@ -186,13 +190,33 @@ final class MixerModel {
         var setting = item.setting
         change(&setting)
         setting.volume = min(maxAppVolume, max(0, setting.volume))
+        let wasProcessing = item.needsProcessing
         let routingChanged = setting.outputDeviceUID != item.routedDeviceUID
         item.apply(setting)
         store.set(setting, for: item.id, deviceUID: item.settingsDeviceUID)
         if routingChanged {
+            item.processingGraceUntil = nil
             refreshSettingsScope(of: item)
             requestEngineSync()
+        } else if item.needsProcessing != wasProcessing {
+            if item.needsProcessing {
+                item.processingGraceUntil = nil
+                requestEngineSync()
+            } else {
+                item.processingGraceUntil = Date().addingTimeInterval(Self.processingReleaseDelay)
+                scheduleProcessingReleaseCheck()
+            }
         }
+    }
+
+    /// Toggles peak metering on active audio threads and enables/disables monitor-only taps for untouched apps.
+    func setPanelVisible(_ visible: Bool) {
+        guard isPanelVisible != visible else { return }
+        isPanelVisible = visible
+        for item in apps {
+            item.renderState.setMeteringEnabled(visible)
+        }
+        requestEngineSync()
     }
 
     func setVolume(_ volume: Float, for item: AppAudioItem) {
@@ -314,6 +338,7 @@ final class MixerModel {
                 item = existing
             } else {
                 item = AppAudioItem(app: group.app, setting: store.setting(for: id))
+                item.renderState.setMeteringEnabled(isPanelVisible)
                 itemsByID[id] = item
             }
             item.processObjectIDs = group.objectIDs.sorted()
@@ -343,6 +368,13 @@ final class MixerModel {
     private func scheduleIdleCheck() {
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(Self.idleGrace + 1))
+            self?.requestEngineSync()
+        }
+    }
+
+    private func scheduleProcessingReleaseCheck() {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.processingReleaseDelay + 0.1))
             self?.requestEngineSync()
         }
     }
@@ -385,7 +417,9 @@ final class MixerModel {
         guard canControlApps, !isSuspended, output.deviceID.isValid else { return [] }
         let now = Date()
         return apps.compactMap { item -> TapRequest? in
-            guard item.needsTap(at: now, grace: Self.idleGrace), !item.processObjectIDs.isEmpty else { return nil }
+            guard !item.processObjectIDs.isEmpty,
+                  let mode = item.desiredTapMode(at: now, grace: Self.idleGrace, isPanelVisible: isPanelVisible)
+            else { return nil }
             let device: (id: AudioDeviceID, uid: String) = routedDevice(of: item).map { ($0.id, $0.uid) }
                 ?? resolveOutputDevice(item.outputDeviceID)
             guard device.id.isValid else { return nil }
@@ -394,7 +428,8 @@ final class MixerModel {
                 processObjectIDs: item.processObjectIDs,
                 outputDeviceID: device.id,
                 outputDeviceUID: device.uid,
-                renderState: item.renderState
+                renderState: item.renderState,
+                mode: mode
             )
             request.generation = globalGeneration + deviceGenerations[device.uid, default: 0]
             return request

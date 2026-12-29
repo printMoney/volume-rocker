@@ -2,6 +2,14 @@ import CoreAudio
 import Foundation
 import OSLog
 
+/// Whether a tap intercepts and re-plays an app's audio, or only reads levels without touching playback.
+enum TapMode: Sendable, Equatable {
+    /// Mutes the app's direct playback and renders processed audio (volume, mute, EQ, routing) to the output device.
+    case process
+    /// Captures audio with `.unmuted` (zero audio interruption, zero resampling) purely for live level meters.
+    case monitorOnly
+}
+
 /// What the engine should be doing for one app: tap these processes and play them on this device.
 struct TapRequest: Sendable, Equatable {
     let key: String
@@ -9,6 +17,7 @@ struct TapRequest: Sendable, Equatable {
     let outputDeviceID: AudioDeviceID
     let outputDeviceUID: String
     let renderState: TapRenderState
+    var mode: TapMode = .process
     /// Bumped to force a rebuild with otherwise identical settings, e.g. after wake or a sample-rate change.
     var generation = 0
 
@@ -18,6 +27,7 @@ struct TapRequest: Sendable, Equatable {
             && lhs.outputDeviceID == rhs.outputDeviceID
             && lhs.outputDeviceUID == rhs.outputDeviceUID
             && lhs.renderState === rhs.renderState
+            && lhs.mode == rhs.mode
             && lhs.generation == rhs.generation
     }
 }
@@ -47,7 +57,7 @@ actor AudioEngine {
         for request in requests where sessions[request.key] == nil && failed[request.key] == nil {
             do {
                 sessions[request.key] = try TapSession.start(request)
-                Log.engine.info("Started tap for \(request.key, privacy: .public)")
+                Log.engine.info("Started \(request.mode == .monitorOnly ? "monitor" : "process") tap for \(request.key, privacy: .public)")
             } catch {
                 failed[request.key] = request
                 Log.engine.error("Could not tap \(request.key, privacy: .public): \(String(describing: error), privacy: .public)")
@@ -84,33 +94,51 @@ final class TapSession {
     }
 
     private func setUp() throws {
-        // 1. A private tap that captures the app's audio and mutes its original output while we read it.
+        // 1. A private tap covering all of the app's audio processes.
         let description = CATapDescription(stereoMixdownOfProcesses: request.processObjectIDs)
         description.name = "Volume Rocker: \(request.key)"
         description.isPrivate = true
-        description.muteBehavior = .mutedWhenTapped
+        description.muteBehavior = request.mode == .monitorOnly ? .unmuted : .mutedWhenTapped
         try check(AudioHardwareCreateProcessTap(description, &tapID), "Create process tap")
 
-        // 2. A private aggregate device = the real output device + the tap.
-        let aggregate = Self.aggregateDescription(
-            name: "Volume Rocker \(request.key)",
-            outputDeviceUID: request.outputDeviceUID,
-            tapUUID: description.uuid
-        )
+        // 2. A private aggregate device: tap-only for monitor mode (no output subdevice, no resampling),
+        //    or real output device + tap for active audio processing.
+        let aggregate: [String: Any] = switch request.mode {
+        case .monitorOnly:
+            Self.monitorAggregateDescription(
+                name: "Volume Rocker Monitor \(request.key)",
+                tapUUID: description.uuid
+            )
+        case .process:
+            Self.aggregateDescription(
+                name: "Volume Rocker \(request.key)",
+                outputDeviceUID: request.outputDeviceUID,
+                tapUUID: description.uuid
+            )
+        }
         try check(AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &aggregateID), "Create aggregate device")
 
         // 3. The real-time callback. It captures only an unretained pointer, so calling it causes no
         //    reference counting; `request` keeps the render state alive until the IOProc is destroyed.
         let state = Unmanaged.passUnretained(request.renderState)
-        try check(
-            AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, nil) { _, input, _, output, _ in
-                state._withUnsafeGuaranteedRef { $0.render(input: input, output: output) }
-            },
-            "Create IOProc"
-        )
+        if request.mode == .monitorOnly {
+            try check(
+                AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, nil) { _, input, _, _, _ in
+                    state._withUnsafeGuaranteedRef { $0.renderMonitorOnly(input: input) }
+                },
+                "Create monitor IOProc"
+            )
+        } else {
+            try check(
+                AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, nil) { _, input, _, output, _ in
+                    state._withUnsafeGuaranteedRef { $0.render(input: input, output: output) }
+                },
+                "Create IOProc"
+            )
+            disableOutputDeviceInputs()
+            request.renderState.setSampleRate(aggregateID.nominalSampleRate())
+        }
 
-        disableOutputDeviceInputs()
-        request.renderState.setSampleRate(aggregateID.nominalSampleRate())
         try check(AudioDeviceStart(aggregateID, ioProcID), "Start audio device")
         logFormat()
     }
@@ -119,8 +147,25 @@ final class TapSession {
         let tapFormat = (try? tapID.read(
             AudioObjectPropertyAddress(kAudioTapPropertyFormat), default: AudioStreamBasicDescription()
         )) ?? AudioStreamBasicDescription()
-        let message = "Tap \(request.key): \(Int(tapFormat.mSampleRate)) Hz → device \(Int(aggregateID.nominalSampleRate())) Hz"
-        Log.engine.info("\(message, privacy: .public)")
+        if request.mode == .monitorOnly {
+            Log.engine.info("Monitor tap \(self.request.key, privacy: .public): \(Int(tapFormat.mSampleRate)) Hz")
+        } else {
+            let message = "Tap \(request.key): \(Int(tapFormat.mSampleRate)) Hz → device \(Int(aggregateID.nominalSampleRate())) Hz"
+            Log.engine.info("\(message, privacy: .public)")
+        }
+    }
+
+    /// Tap-only aggregate device for `.monitorOnly`: reads peak levels directly without attaching an output device
+    /// or performing drift-compensation resampling.
+    static func monitorAggregateDescription(name: String, tapUUID: UUID) -> [String: Any] {
+        [
+            kAudioAggregateDeviceNameKey: name,
+            kAudioAggregateDeviceUIDKey: AudioEngine.aggregateUIDPrefix + UUID().uuidString,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceTapListKey: [[kAudioSubTapUIDKey: tapUUID.uuidString]],
+        ]
     }
 
     /// The aggregate device: the real output device plus the tap.

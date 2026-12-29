@@ -1,71 +1,135 @@
+import Observation
 import SwiftUI
+
+/// Live geometry shared between `MixerPanelController` and `MixerPanelView`,
+/// so updating screen height limits never replaces the hosting view's `rootView`.
+@MainActor
+@Observable
+final class PanelLayoutState {
+    var maxHeight: CGFloat = 800
+    var cardSize: CGSize = .zero
+}
+
+/// Constrains its child to `maxHeight` without inflating smaller content to fill `maxHeight`.
+struct MaxHeightLayout: Layout {
+    var maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let clampedProposal = ProposedViewSize(
+            width: proposal.width,
+            height: proposal.height.map { min($0, maxHeight) } ?? maxHeight
+        )
+        let size = child.sizeThatFits(clampedProposal)
+        return CGSize(width: size.width, height: min(size.height, maxHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// Sizes a `ScrollView` to its exact natural content height in a single layout pass, capped by
+/// both `maxHeight` and whatever vertical room the parent offers — zero `@State` measurement loops
+/// and zero view-identity swaps.
+struct FittingScrollLayout: Layout {
+    var maxHeight: CGFloat = .infinity
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let width = proposal.width ?? MixerPanelView.cardWidth
+        let available = min(maxHeight, proposal.height ?? maxHeight)
+        let ideal = child.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width, height: min(ideal.height, max(0, available)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+    }
+}
 
 /// The panel that opens when you click the menu bar icon.
 struct MixerPanelView: View {
+    nonisolated static let cardWidth: CGFloat = 340
+    /// Critically damped spring matching macOS Control Center — crisp, fast, zero overshoot bounce.
+    static let panelAnimation: Animation = .spring(duration: 0.26, bounce: 0)
+
     let model: MixerModel
     /// Closes the panel (before opening Settings, for example).
     var onRequestClose: () -> Void = {}
-    /// Reports the content's natural size, so the panel window can grow and shrink to fit it.
-    var onSizeChange: (CGSize) -> Void = { _ in }
-    /// The tallest the whole panel may be on the current screen (set by the panel controller).
-    var maxPanelHeight: CGFloat = 800
+    /// The tallest the whole panel may be on the current screen (updated live by the panel controller).
+    var layoutState = PanelLayoutState()
 
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSavingProfile = false
-    /// Natural height of the app list, measured so the list only scrolls when it doesn't fit.
-    @State private var appListHeight: CGFloat = 0
-    /// Height the app list actually shows (after its maximum), and the panel's whole natural height.
-    @State private var appListVisibleHeight: CGFloat = 0
-    @State private var panelHeight: CGFloat = 0
+    @State private var expandedSection: AudioDirection?
+
+    private var motion: Animation? {
+        reduceMotion ? nil : Self.panelAnimation
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            DeviceSectionView(
-                controller: model.output,
-                devices: model.devices.outputs,
-                onSelect: { model.select($0, for: .output) }
-            )
-
-            if model.showInputControls, model.input.isAvailable {
+        MaxHeightLayout(maxHeight: layoutState.maxHeight) {
+            VStack(alignment: .leading, spacing: 12) {
                 DeviceSectionView(
-                    controller: model.input,
-                    devices: model.devices.inputs,
-                    onSelect: { model.select($0, for: .input) }
+                    controller: model.output,
+                    devices: model.devices.outputs,
+                    isExpanded: expansionBinding(for: .output),
+                    onSelect: { model.select($0, for: .output) }
                 )
+
+                if model.showInputControls, model.input.isAvailable {
+                    DeviceSectionView(
+                        controller: model.input,
+                        devices: model.devices.inputs,
+                        isExpanded: expansionBinding(for: .input),
+                        onSelect: { model.select($0, for: .input) }
+                    )
+                }
+
+                if !model.canControlApps {
+                    PermissionBanner(model: model)
+                        .layoutPriority(1)
+                        .transition(.opacity)
+                }
+
+                Divider()
+
+                appsSection
+
+                Divider()
+
+                if isSavingProfile {
+                    SaveProfileView(model: model, isPresented: $isSavingProfile)
+                        .layoutPriority(1)
+                        .clipped()
+                        .transition(.opacity)
+                }
+
+                footer
+                    .layoutPriority(1)
             }
-
-            if !model.canControlApps {
-                PermissionBanner(model: model)
-                    .transition(.opacity)
-            }
-
-            Divider()
-
-            appsSection
-
-            Divider()
-
-            if isSavingProfile {
-                SaveProfileView(model: model, isPresented: $isSavingProfile)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-
-            footer
+            .padding(14)
+            .frame(width: Self.cardWidth)
         }
-        .padding(14)
-        .frame(width: 340)
-        .fixedSize(horizontal: false, vertical: true)
-        .onGeometryChange(for: CGSize.self, of: \.size) { size in
-            panelHeight = size.height
-            onSizeChange(size)
-        }
-        // If the window is ever shorter than the content, trim the bottom, never the header.
-        .frame(maxHeight: .infinity, alignment: .top)
         .trackingWindowVisibility()
-        .animation(reduceMotion ? nil : .spring(duration: 0.35, bounce: 0.1), value: model.visibleApps.map(\.id))
-        .animation(reduceMotion ? nil : .default, value: model.canControlApps)
-        .animation(reduceMotion ? nil : .spring(duration: 0.3), value: isSavingProfile)
+        .animation(motion, value: model.visibleApps.map(\.id))
+        .animation(motion, value: model.canControlApps)
+        .animation(motion, value: model.showInputControls)
+        .animation(motion, value: isSavingProfile)
+        .animation(motion, value: expandedSection)
+    }
+
+    private func expansionBinding(for direction: AudioDirection) -> Binding<Bool> {
+        Binding(
+            get: { expandedSection == direction },
+            set: { expanded in
+                withAnimation(motion) {
+                    expandedSection = expanded ? direction : (expandedSection == direction ? nil : expandedSection)
+                }
+            }
+        )
     }
 
     private var appsSection: some View {
@@ -74,6 +138,7 @@ struct MixerPanelView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
+                .layoutPriority(1)
 
             let apps = model.visibleApps
             if apps.isEmpty {
@@ -82,31 +147,22 @@ struct MixerPanelView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.vertical, 12)
+                    .layoutPriority(1)
             } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(apps) { item in
-                            AppRowView(item: item, model: model)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
+                FittingScrollLayout(maxHeight: 460) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(apps) { item in
+                                AppRowView(item: item, model: model)
+                                    .transition(.opacity)
+                            }
                         }
                     }
-                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { appListHeight = $0 }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .scrollIndicators(.automatic)
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                .scrollIndicators(.automatic)
-                .frame(height: min(max(appListHeight, 1), maxAppListHeight))
-                .onGeometryChange(for: CGFloat.self, of: \.size.height) { appListVisibleHeight = $0 }
             }
         }
-    }
-
-    /// The app list grows with its content up to this height, then scrolls, so the panel always fits on screen
-    /// with its device controls and buttons visible.
-    /// How tall the app list may get: whatever room the panel has left after everything else in it
-    /// (device sections, expanded device lists, footer), but at most 460 points and at least 120.
-    private var maxAppListHeight: CGFloat {
-        let everythingElse = max(0, panelHeight - appListVisibleHeight)
-        return min(460, max(120, maxPanelHeight - everythingElse))
     }
 
     private var profilesMenu: some View {

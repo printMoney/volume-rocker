@@ -5,6 +5,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-29
+
+### Added
+
+- Percentage readouts (and Muted indicator) on the Output and Input device headers, matching individual app rows.
+
+### Changed
+
+- Re-architected the mixer panel as a top-anchored Liquid Glass card inside a fixed transparent panel, eliminating window-frame jumps and animating smoothly at full refresh rate with a critically-damped Control Center spring.
+- Replaced multi-pass `@State` height-measurement loops with single-pass custom SwiftUI layouts (`MaxHeightLayout` and `FittingScrollLayout`) so the panel sizes accurately on the first frame and never drops open EQ/Routing popovers.
+- Output and Input device lists now scroll cleanly when long and expand one at a time (like Control Center); the Routing popover also scrolls for long device lists, and the Settings window keeps a consistent height across tabs.
+- Locked the menu bar speaker icon to a fixed width with a left-aligned cone so neighboring menu bar icons never shift when volume crosses thresholds.
+- Optimized the real-time audio path (`TapRenderState`) with a single-pass contiguous SIMD fast path (~20× faster per buffer in steady-state stereo), true bit-transparent passthrough at ≤ 100% with flat EQ (limiter bypassed), panel-aware metering, and automatic EQ bypass after returning to flat.
+- Switched to 3-tier lazy tapping: untouched 100% apps use zero taps while the panel is closed, read-only `.unmuted` monitor taps while the panel is open (no audio blips or resampling), and full processing taps only when volume, mute, EQ, or routing is active.
+- Made `AudioProcessMonitor` updates incremental so single-process audio changes only query that process instead of rescanning every Core Audio process.
+
+### Fixed
+
+- Fixed top-edge clipping where re-entrant `NSWindow.setFrame` calls during SwiftUI layout desynchronized the panel window from its content view, slicing off the Output header.
+- Fixed the "up-and-down" jump when expanding or collapsing Output and Input device lists.
+- Improved multi-display anchoring by resolving the status item's own screen first and preventing AppKit from constraining the panel against a stale display.
+
 ## [0.1.2] - 2026-11-23
 
 ### Fixed
@@ -65,7 +87,8 @@ The first public release.
 - When an app resumes after being paused for more than 30 seconds, its first few milliseconds may play at its original volume.
 - To choose a specific AirPlay speaker, use Control Center.
 
-[Unreleased]: https://github.com/printMoney/volume-rocker/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/printMoney/volume-rocker/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/printMoney/volume-rocker/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/printMoney/volume-rocker/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/printMoney/volume-rocker/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/printMoney/volume-rocker/releases/tag/v0.1.0

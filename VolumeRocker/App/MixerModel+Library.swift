@@ -145,5 +145,6 @@ extension MixerModel {
         for item in apps where !store.hasSetting(for: item.id) && item.settingsDeviceUID == nil {
             item.apply(store.newAppDefault)
         }
+        requestEngineSync()
     }
 }

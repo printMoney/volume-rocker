@@ -32,7 +32,7 @@ struct SettingsView: View {
             }
         }
         .scenePadding()
-        .frame(width: 520)
+        .frame(minWidth: 520, maxWidth: 520, minHeight: 380, idealHeight: 440)
     }
 }
 

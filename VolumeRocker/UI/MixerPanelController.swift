@@ -1,11 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Shows the SwiftUI mixer in a floating panel below the menu bar icon, like Control Center's modules.
+/// Shows the SwiftUI mixer as a Liquid Glass card inside a transparent, top-anchored floating panel below the
+/// menu bar icon, like Control Center's modules.
 ///
-/// The panel closes on Escape, when clicking anywhere else, or when clicking the icon again. It can become
-/// the key window (so sliders work with the keyboard and the profile name field accepts typing) without
-/// bringing the whole app to the front.
+/// The panel window keeps a fixed frame while open (sized to the screen's available vertical room plus shadow
+/// padding) so expanding/collapsing device lists and adding/removing apps animates purely inside SwiftUI and
+/// Core Animation — zero `NSWindow.setFrame` calls during interaction, zero coordinate-origin jumps, and an
+/// immovable top edge pinned below the menu bar.
 @MainActor
 final class MixerPanelController {
     /// The view the panel hangs below (the menu bar button).
@@ -13,14 +15,19 @@ final class MixerPanelController {
     var onVisibilityChange: ((Bool) -> Void)?
 
     private let model: MixerModel
+    private let layoutState = PanelLayoutState()
     private(set) var panel: MixerPanel?
     private var outsideClickMonitor: Any?
     /// When the panel was last closed by a click outside it.
     private var closedByOutsideClickAt: ContinuousClock.Instant?
-    /// The content's latest natural size. It can be reported before the panel exists, so it is kept.
-    private(set) var contentSize: CGSize?
-    private var hosting: NSHostingView<MixerPanelView>?
-    private var resizeObserver: (any NSObjectProtocol)?
+    private var screenObserver: (any NSObjectProtocol)?
+
+    /// Shadow margins around the glass card inside the transparent panel window.
+    static let horizontalMargin: CGFloat = 24
+    static let topMargin: CGFloat = 8
+    static let bottomMargin: CGFloat = 28
+    static let cornerRadius: CGFloat = 16
+    private static let gap: CGFloat = 6
 
     init(model: MixerModel) {
         self.model = model
@@ -28,6 +35,18 @@ final class MixerPanelController {
 
     var isVisible: Bool {
         panel?.isVisible ?? false
+    }
+
+    /// Current size of the visible glass card.
+    var cardSize: CGSize {
+        layoutState.cardSize
+    }
+
+    /// Screen-coordinate rectangle of the visible glass card.
+    var cardFrame: NSRect {
+        guard let panel else { return .zero }
+        let local = cardFrameInWindow(for: panel)
+        return local.offsetBy(dx: panel.frame.origin.x, dy: panel.frame.origin.y)
     }
 
     func toggle() {
@@ -45,26 +64,26 @@ final class MixerPanelController {
         return now - closedAt < .milliseconds(300)
     }
 
-    /// Builds the panel ahead of time, so even the first click opens it instantly (~25 ms instead of ~125 ms).
+    /// Builds the panel ahead of time, so even the first click opens it instantly (~15 ms instead of ~125 ms).
     func prepare() {
         guard panel == nil else { return }
         let panel = makePanel()
         self.panel = panel
+        position(panel)
         panel.contentView?.layoutSubtreeIfNeeded()
-        applyContentSize()
     }
 
     func show() {
         let panel = panel ?? makePanel()
         self.panel = panel
-        panel.contentView?.layoutSubtreeIfNeeded()
-        applyContentSize()
         position(panel)
+        panel.contentView?.layoutSubtreeIfNeeded()
         // VoiceOver only moves into windows of the frontmost app, so bring the app forward for VoiceOver users.
         if NSWorkspace.shared.isVoiceOverEnabled {
             NSApp.activate()
         }
         panel.makeKeyAndOrderFront(nil)
+        model.setPanelVisible(true)
         onVisibilityChange?(true)
 
         // Close when the user clicks into another app or the desktop. A click on the menu bar icon is left to
@@ -87,18 +106,8 @@ final class MixerPanelController {
             NSEvent.removeMonitor(outsideClickMonitor)
         }
         outsideClickMonitor = nil
+        model.setPanelVisible(false)
         onVisibilityChange?(false)
-    }
-
-    /// Resizes the window to the content's natural size, keeping it anchored under the menu bar icon.
-    private func fit(to size: CGSize) {
-        contentSize = size
-        applyContentSize()
-    }
-
-    private func applyContentSize() {
-        guard let panel, let size = contentSize, size.width > 0, size.height > 0 else { return }
-        layout(panel, contentSize: NSSize(width: ceil(size.width), height: ceil(size.height)))
     }
 
     private func isOnIcon(_ screenPoint: NSPoint) -> Bool {
@@ -107,19 +116,35 @@ final class MixerPanelController {
         return frame.insetBy(dx: -2, dy: -2).contains(screenPoint)
     }
 
-    private func makePanel() -> MixerPanel {
-        let content = MixerPanelView(
-            model: model,
-            onRequestClose: { [weak self] in self?.close() },
-            onSizeChange: { [weak self] size in self?.fit(to: size) }
+    private func cardFrameInWindow(for panel: NSPanel) -> NSRect {
+        let size = layoutState.cardSize
+        let width = size.width > 0 ? size.width : MixerPanelView.cardWidth
+        let height = size.height
+        return NSRect(
+            x: Self.horizontalMargin,
+            y: panel.frame.height - Self.topMargin - height,
+            width: width,
+            height: height
         )
-        let hosting = NSHostingView(rootView: content)
-        self.hosting = hosting
+    }
+
+    private func makePanel() -> MixerPanel {
+        let container = MixerPanelContainer(
+            model: model,
+            layoutState: layoutState,
+            onRequestClose: { [weak self] in self?.close() }
+        )
+        let hosting = NSHostingView(rootView: container)
         hosting.sizingOptions = []
 
         let panel = MixerPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 340, height: 300),
-            styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless],
+            contentRect: NSRect(
+                x: 0,
+                y: 0,
+                width: MixerPanelView.cardWidth + Self.horizontalMargin * 2,
+                height: 600
+            ),
+            styleMask: [.nonactivatingPanel, .borderless],
             backing: .buffered,
             defer: true
         )
@@ -128,70 +153,52 @@ final class MixerPanelController {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.isMovable = false
+        panel.isMovableByWindowBackground = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.isOpaque = false
+        panel.hasShadow = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.onCancel = { [weak self] in self?.close() }
-        panel.contentView = Self.background(containing: hosting)
+        panel.isPointInCard = { [weak self, weak panel] point in
+            guard let self, let panel else { return false }
+            return cardFrameInWindow(for: panel).contains(point)
+        }
+        panel.contentView = hosting
         panel.setAccessibilityLabel(String(localized: "Volume Rocker Mixer"))
 
-        // Keep the panel's top edge under the menu bar icon when its content grows or shrinks.
-        resizeObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResizeNotification, object: panel, queue: .main
+        // Re-anchor cleanly if displays, resolution, Dock or menu bar change while the panel is open.
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, let panel = self.panel else { return }
+                guard let self, self.isVisible, let panel = self.panel else { return }
                 self.position(panel)
             }
         }
         return panel
     }
 
-    /// Liquid Glass on macOS 26 and later; the frosted popover material on macOS 15.
-    /// With Reduce Transparency on, macOS makes both opaque automatically.
-    private static func background(containing content: NSView) -> NSView {
-        let cornerRadius: CGFloat = 16
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.cornerRadius = cornerRadius
-            content.autoresizingMask = [.width, .height]
-            glass.contentView = content
-            return glass
-        }
-        let effect = NSVisualEffectView()
-        effect.material = .popover
-        effect.state = .active
-        effect.wantsLayer = true
-        effect.layer?.cornerRadius = cornerRadius
-        effect.layer?.masksToBounds = true
-        content.translatesAutoresizingMaskIntoConstraints = false
-        effect.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
-            content.topAnchor.constraint(equalTo: effect.topAnchor),
-            content.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
-        ])
-        return effect
-    }
-
-    /// Places the panel just below the icon, centered on it, kept fully on screen.
-    private func position(_ panel: NSPanel) {
-        layout(panel, contentSize: panel.frame.size)
-    }
-
-    /// The screen area the panel may use, and the point its top edge hangs from (centered under the icon).
+    /// The screen area the panel may use, and the point the glass card's top edge hangs from.
     private struct Placement {
         let visible: NSRect
         let anchorX: CGFloat
         let top: CGFloat
+
+        var maxHeight: CGFloat {
+            max(160, top - visible.minY - 12)
+        }
     }
 
     private func placement() -> Placement? {
-        let iconFrame: NSRect? = anchor?().flatMap { button in
-            button.window.map { $0.convertToScreen(button.convert(button.bounds, to: nil)) }
+        let anchorButton = anchor?()
+        let iconFrame: NSRect? = anchorButton.flatMap { button in
+            guard let window = button.window else { return nil }
+            let rect = window.convertToScreen(button.convert(button.bounds, to: nil))
+            return rect.width > 0 && rect.height > 0 ? rect : nil
         }
-        let screen = NSScreen.screens.first { screen in iconFrame.map { screen.frame.intersects($0) } ?? false }
+        let iconMidPoint = iconFrame.map { NSPoint(x: $0.midX, y: $0.midY) }
+        let screen = anchorButton?.window?.screen
+            ?? NSScreen.screens.first { screen in iconMidPoint.map { screen.frame.contains($0) } ?? false }
             ?? NSScreen.main
         guard let screen else { return nil }
         let visible = screen.visibleFrame
@@ -203,35 +210,106 @@ final class MixerPanelController {
         return Placement(visible: visible, anchorX: iconFrame.midX, top: min(iconFrame.minY, visible.maxY) - Self.gap)
     }
 
-    private static let gap: CGFloat = 6
-
-    /// The tallest the panel may be on its screen.
-    private var maxPanelHeight: CGFloat {
-        guard let placement = placement() else { return 800 }
-        return placement.top - placement.visible.minY - 8
-    }
-
-    /// Sets the panel's whole frame in one step: top-anchored under the icon, kept on screen.
-    private func layout(_ panel: NSPanel, contentSize: NSSize) {
+    /// Positions the transparent panel canvas once so the card's top edge is locked below the menu bar icon.
+    private func position(_ panel: NSPanel) {
         guard let placement = placement() else { return }
         let visible = placement.visible
-        let height = min(contentSize.height, placement.top - visible.minY - 8)
-        var x = placement.anchorX - contentSize.width / 2
-        x = min(max(x, visible.minX + 8), visible.maxX - contentSize.width - 8)
-        let frame = NSRect(x: x, y: placement.top - height, width: contentSize.width, height: height)
-        if panel.frame != frame {
-            panel.setFrame(frame, display: true)
+        let maxHeight = floor(placement.maxHeight)
+        if abs(layoutState.maxHeight - maxHeight) > 0.5 {
+            layoutState.maxHeight = maxHeight
         }
-        let limit = placement.top - visible.minY - 8
-        if let hosting, abs(hosting.rootView.maxPanelHeight - limit) > 0.5 {
-            hosting.rootView.maxPanelHeight = limit
+
+        let cardWidth = MixerPanelView.cardWidth
+        var cardX = placement.anchorX - cardWidth / 2
+        cardX = min(max(cardX, visible.minX + 8), visible.maxX - cardWidth - 8)
+
+        let windowWidth = cardWidth + Self.horizontalMargin * 2
+        let windowHeight = maxHeight + Self.topMargin + Self.bottomMargin
+        let windowTop = round(placement.top + Self.topMargin)
+        let frame = NSRect(
+            x: round(cardX - Self.horizontalMargin),
+            y: round(windowTop - windowHeight),
+            width: windowWidth,
+            height: windowHeight
+        )
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true, animate: false)
         }
     }
 }
 
-/// A borderless panel that can take keyboard focus and closes on Escape.
+/// Top-anchored Liquid Glass card hosted inside the transparent `MixerPanel`.
+private struct MixerPanelContainer: View {
+    let model: MixerModel
+    let layoutState: PanelLayoutState
+    let onRequestClose: () -> Void
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: MixerPanelController.cornerRadius, style: .continuous)
+        MixerPanelView(
+            model: model,
+            onRequestClose: onRequestClose,
+            layoutState: layoutState
+        )
+        .clipShape(shape)
+        .background {
+            PanelGlassBackground(cornerRadius: MixerPanelController.cornerRadius)
+                .allowsHitTesting(false)
+                .shadow(color: .black.opacity(0.22), radius: 16, y: 8)
+        }
+        .onGeometryChange(for: CGSize.self, of: \.size) { size in
+            layoutState.cardSize = size
+        }
+        .padding(.horizontal, MixerPanelController.horizontalMargin)
+        .padding(.top, MixerPanelController.topMargin)
+        .padding(.bottom, MixerPanelController.bottomMargin)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+}
+
+/// Authentic behind-window Liquid Glass on macOS 26+ (`NSGlassEffectView`), frosted popover material on macOS 15.
+/// Because it lives inside SwiftUI's layout tree, its height interpolates every frame in lockstep with spring animations.
+private struct PanelGlassBackground: NSViewRepresentable {
+    let cornerRadius: CGFloat
+
+    func makeNSView(context _: Context) -> NSView {
+        if #available(macOS 26.0, *) {
+            let glass = PassthroughGlassView()
+            glass.cornerRadius = cornerRadius
+            return glass
+        }
+        let effect = PassthroughVisualEffectView()
+        effect.material = .popover
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = cornerRadius
+        effect.layer?.masksToBounds = true
+        effect.layer?.borderWidth = 0.5
+        effect.layer?.borderColor = NSColor.separatorColor.cgColor
+        return effect
+    }
+
+    func updateNSView(_: NSView, context _: Context) {}
+}
+
+@available(macOS 26.0, *)
+private final class PassthroughGlassView: NSGlassEffectView {
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+}
+
+private final class PassthroughVisualEffectView: NSVisualEffectView {
+    override func hitTest(_: NSPoint) -> NSView? {
+        nil
+    }
+}
+
+/// A borderless transparent panel that can take keyboard focus, closes on Escape, and dismisses clicks that
+/// land in the shadow margin outside the visible glass card.
 final class MixerPanel: NSPanel {
     var onCancel: (() -> Void)?
+    var isPointInCard: ((NSPoint) -> Bool)?
 
     override var canBecomeKey: Bool {
         true
@@ -239,5 +317,22 @@ final class MixerPanel: NSPanel {
 
     override func cancelOperation(_: Any?) {
         onCancel?()
+    }
+
+    /// `MixerPanelController` already clamps the card strictly below the menu bar and within the target display's
+    /// `visibleFrame`. Letting AppKit constrain against `self.screen` can shift the panel when switching displays
+    /// or positioning the shadow padding near the screen edges.
+    override func constrainFrameRect(_ frameRect: NSRect, to _: NSScreen?) -> NSRect {
+        frameRect
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown || event.type == .rightMouseDown,
+           let isPointInCard,
+           !isPointInCard(event.locationInWindow) {
+            onCancel?()
+            return
+        }
+        super.sendEvent(event)
     }
 }

@@ -88,4 +88,36 @@ struct TapRenderStateTests {
         state.setTargetGain(-3)
         #expect(state.targetGain == 0)
     }
+
+    @Test func unityGainWithFlatEQIsBitTransparent() {
+        let state = TapRenderState(gain: 1)
+        let input = TestBufferList([(2, 64)]) { $0.isMultiple(of: 2) ? 1.0 : -1.0 }
+        let output = TestBufferList([(2, 64)])
+        render(state, input: input, output: output)
+        let samples = output.samples(0)
+        for index in samples.indices {
+            #expect(samples[index] == (index.isMultiple(of: 2) ? 1.0 : -1.0))
+        }
+    }
+
+    @Test func meteringDisabledSkipsPeakReporting() {
+        let state = TapRenderState(gain: 0.8)
+        state.setMeteringEnabled(false)
+        let input = TestBufferList([(2, 32)]) { _ in 1.0 }
+        let output = TestBufferList([(2, 32)])
+        render(state, input: input, output: output)
+        #expect(state.takePeak() == 0)
+        #expect(output.samples(0).allSatisfy { abs($0 - 0.8) < 0.0001 })
+
+        state.setMeteringEnabled(true)
+        render(state, input: input, output: output)
+        #expect(abs(state.takePeak() - 0.8) < 0.0001)
+    }
+
+    @Test func monitorOnlyReportsPeak() {
+        let state = TapRenderState(gain: 1)
+        let input = TestBufferList([(2, 32)]) { $0 == 5 ? -0.75 : 0.1 }
+        state.renderMonitorOnly(input: UnsafePointer(input.list.unsafePointer))
+        #expect(abs(state.takePeak() - 0.75) < 0.0001)
+    }
 }

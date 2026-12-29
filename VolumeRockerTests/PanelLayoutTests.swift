@@ -3,8 +3,9 @@ import SwiftUI
 import Testing
 @testable import VolumeRocker
 
-/// Opens the real mixer panel under a stand-in menu bar icon and checks that the window always fits its
-/// content and stays fully on screen below the menu bar, also when the content grows while it is open.
+/// Opens the real mixer panel under a stand-in menu bar icon and checks that the visible glass card always
+/// stays pinned below the menu bar, fits on screen, never jumps its top edge, and never resizes the panel
+/// window while open.
 @MainActor
 @Suite(.needsInteractiveSession)
 struct PanelLayoutTests {
@@ -22,6 +23,28 @@ struct PanelLayoutTests {
             try await Task.sleep(for: .milliseconds(30))
             NSApp.windows.forEach { $0.contentView?.layoutSubtreeIfNeeded() }
         }
+    }
+
+    private func verifyCard(
+        _ stage: String,
+        controller: MixerPanelController,
+        visible: NSRect,
+        expectedTop: CGFloat,
+        expectedPanelFrame: NSRect
+    ) throws {
+        let panel = try #require(controller.panel)
+        let card = controller.cardFrame
+        #expect(card.height > 100, "\(stage): card height \(card.height) unexpectedly tiny")
+        #expect(card.maxY <= visible.maxY + 0.5, "\(stage): card top \(card.maxY) above menu bar \(visible.maxY)")
+        #expect(card.minY >= visible.minY - 0.5, "\(stage): card bottom \(card.minY) below screen \(visible.minY)")
+        #expect(
+            abs(card.maxY - expectedTop) < 0.5,
+            "\(stage): card top jumped from \(expectedTop) to \(card.maxY)"
+        )
+        #expect(
+            panel.frame == expectedPanelFrame,
+            "\(stage): panel frame moved during interaction (\(expectedPanelFrame) -> \(panel.frame))"
+        )
     }
 
     @Test func panelFitsContentAndStaysBelowMenuBar() async throws {
@@ -50,40 +73,49 @@ struct PanelLayoutTests {
         defer { controller.close() }
         try await settle()
 
-        func check(_ stage: String) throws {
-            let panel = try #require(controller.panel)
-            let content = try #require(controller.contentSize)
-            #expect(
-                abs(panel.frame.height - ceil(content.height)) < 1,
-                "\(stage): window \(panel.frame.height) vs content \(content.height)"
-            )
-            #expect(panel.frame.maxY <= visible.maxY + 0.5, "\(stage): top \(panel.frame.maxY) above menu bar \(visible.maxY)")
-            #expect(panel.frame.minY >= visible.minY - 0.5, "\(stage): bottom \(panel.frame.minY) below screen \(visible.minY)")
-        }
-        try check("small")
+        let panel = try #require(controller.panel)
+        let initialPanelFrame = panel.frame
+        let initialTop = controller.cardFrame.maxY
+        try verifyCard("small", controller: controller, visible: visible, expectedTop: initialTop, expectedPanelFrame: initialPanelFrame)
 
         // Grow the content a lot while the panel is open.
         model.apps = (1 ... 12).map { previewItem("App \($0)") }
         try await settle()
-        try check("grown")
+        try verifyCard("grown", controller: controller, visible: visible, expectedTop: initialTop, expectedPanelFrame: initialPanelFrame)
 
         model.apps = [previewItem("One")]
         try await settle()
-        try check("shrunk")
+        try verifyCard("shrunk", controller: controller, visible: visible, expectedTop: initialTop, expectedPanelFrame: initialPanelFrame)
 
         // Click the "Output" header to expand the device list (animated), like a user would.
-        let panel = try #require(controller.panel)
-        let before = panel.frame.height
+        let before = controller.cardFrame.height
         try clickHeader(of: panel)
         try await settle()
-        try await Task.sleep(for: .milliseconds(500))
+        try await Task.sleep(for: .milliseconds(450))
         try await settle()
-        #expect(panel.frame.height > before, "expanding the device list should make the panel taller")
-        try check("expanded")
+        #expect(controller.cardFrame.height > before, "expanding the device list should make the card taller")
+        try verifyCard("expanded", controller: controller, visible: visible, expectedTop: initialTop, expectedPanelFrame: initialPanelFrame)
+
+        // Click again to collapse it and verify smooth return with zero top jump.
+        try clickHeader(of: panel)
+        try await settle()
+        try await Task.sleep(for: .milliseconds(450))
+        try await settle()
+        #expect(abs(controller.cardFrame.height - before) < 1, "collapsing should return card to its original height")
+        try verifyCard(
+            "collapsed",
+            controller: controller,
+            visible: visible,
+            expectedTop: initialTop,
+            expectedPanelFrame: initialPanelFrame
+        )
     }
 
     private func clickHeader(of panel: NSPanel) throws {
-        let headerPoint = NSPoint(x: panel.frame.width / 2, y: panel.frame.height - 32)
+        let headerPoint = NSPoint(
+            x: panel.frame.width / 2,
+            y: panel.frame.height - MixerPanelController.topMargin - 32
+        )
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             let event = try #require(NSEvent.mouseEvent(
                 with: type, location: headerPoint, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -118,10 +150,9 @@ struct PanelLayoutTests {
         defer { controller.close() }
         try await settle()
 
-        let panel = try #require(controller.panel)
-        let content = try #require(controller.contentSize)
-        #expect(panel.frame.minY >= visible.minY - 0.5, "bottom \(panel.frame.minY) below screen \(visible.minY)")
-        #expect(panel.frame.maxY <= visible.minY + 410, "top \(panel.frame.maxY) above the icon")
-        #expect(abs(panel.frame.height - ceil(content.height)) < 1, "window \(panel.frame.height) vs content \(content.height)")
+        let card = controller.cardFrame
+        #expect(card.minY >= visible.minY - 0.5, "bottom \(card.minY) below screen \(visible.minY)")
+        #expect(card.maxY <= visible.minY + 410, "top \(card.maxY) above the icon")
+        #expect(card.height <= 400, "card \(card.height) should shrink to fit available room")
     }
 }

@@ -122,6 +122,24 @@ struct AppAudioItemTests {
         #expect(!item.needsTap(at: start.addingTimeInterval(31), grace: 30))
         #expect(item.hasPlayed)
     }
+
+    @Test func untouchedAppUsesLazyTapModes() {
+        let item = AppAudioItem(app: app, setting: .default)
+        let now = Date()
+        item.setPlaying(true, at: now)
+
+        #expect(item.desiredTapMode(at: now, grace: 30, isPanelVisible: false) == nil)
+        #expect(item.desiredTapMode(at: now, grace: 30, isPanelVisible: true) == .monitorOnly)
+
+        item.apply(AppVolumeSetting(volume: 0.7))
+        #expect(item.desiredTapMode(at: now, grace: 30, isPanelVisible: false) == .process)
+
+        item.apply(.default)
+        item.processingGraceUntil = now.addingTimeInterval(2)
+        #expect(item.desiredTapMode(at: now.addingTimeInterval(1), grace: 30, isPanelVisible: false) == .process)
+        #expect(item.desiredTapMode(at: now.addingTimeInterval(3), grace: 30, isPanelVisible: false) == nil)
+        #expect(item.desiredTapMode(at: now.addingTimeInterval(3), grace: 30, isPanelVisible: true) == .monitorOnly)
+    }
 }
 
 struct CoreAudioSupportTests {

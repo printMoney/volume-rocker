@@ -12,6 +12,9 @@ struct AudioProcess: Equatable, Sendable {
 }
 
 /// Watches Core Audio's process list and each process's "is running output" state, live.
+///
+/// Updates are incremental: when a single process starts or stops audio, only that process's Core Audio
+/// properties are queried instead of scanning every audio process on the system.
 @MainActor
 final class AudioProcessMonitor {
     var onChange: (([AudioProcess]) -> Void)?
@@ -19,25 +22,47 @@ final class AudioProcessMonitor {
 
     private var listListener: PropertyListener?
     private var processListeners: [AudioObjectID: [PropertyListener]] = [:]
+    private var orderedIDs: [AudioObjectID] = []
+    private var processByID: [AudioObjectID: AudioProcess] = [:]
+    private var dirtyProcessIDs: Set<AudioObjectID> = []
+    private var listDirty = true
     private var reloadScheduled = false
 
     func start() {
         listListener = PropertyListener(
             objectID: .system,
             address: AudioObjectPropertyAddress(kAudioHardwarePropertyProcessObjectList)
-        ) { [weak self] in self?.scheduleReload() }
+        ) { [weak self] in self?.scheduleListReload() }
+        listDirty = true
         reload()
     }
 
     /// Re-reads all processes and reports them, even if nothing changed.
     func refresh() {
         processes = []
+        processByID.removeAll()
+        orderedIDs.removeAll()
+        dirtyProcessIDs.removeAll()
+        listDirty = true
         reload()
     }
 
     func stop() {
         listListener = nil
         processListeners.removeAll()
+        orderedIDs.removeAll()
+        processByID.removeAll()
+        dirtyProcessIDs.removeAll()
+    }
+
+    private func scheduleListReload() {
+        listDirty = true
+        scheduleReload()
+    }
+
+    private func scheduleProcessReload(_ objectID: AudioObjectID) {
+        dirtyProcessIDs.insert(objectID)
+        scheduleReload()
     }
 
     /// Coalesces bursts of notifications (e.g. a browser starting several helpers) into one reload.
@@ -51,28 +76,46 @@ final class AudioProcessMonitor {
     }
 
     private func reload() {
-        let address = AudioObjectPropertyAddress(kAudioHardwarePropertyProcessObjectList)
-        let objectIDs = (try? AudioObjectID.system.readArray(address, of: AudioObjectID.self)) ?? []
-        let current = Set(objectIDs)
+        let shouldReloadList = listDirty
+        let dirty = dirtyProcessIDs
+        listDirty = false
+        dirtyProcessIDs.removeAll()
 
-        for objectID in processListeners.keys where !current.contains(objectID) {
-            processListeners[objectID] = nil
-        }
-        for objectID in objectIDs where processListeners[objectID] == nil {
-            // macOS doesn't reliably notify about IsRunningOutput changes (tested on macOS 26/27), but it does
-            // notify about IsRunning, and by then IsRunningOutput is already up to date. So watch both.
-            processListeners[objectID] = [
-                kAudioProcessPropertyIsRunning,
-                kAudioProcessPropertyIsRunningOutput,
-                kAudioProcessPropertyDevices,
-            ].compactMap { selector in
-                PropertyListener(objectID: objectID, address: AudioObjectPropertyAddress(selector)) { [weak self] in
-                    self?.scheduleReload()
+        if shouldReloadList {
+            let address = AudioObjectPropertyAddress(kAudioHardwarePropertyProcessObjectList)
+            let objectIDs = (try? AudioObjectID.system.readArray(address, of: AudioObjectID.self)) ?? []
+            let current = Set(objectIDs)
+            orderedIDs = objectIDs
+
+            for objectID in processListeners.keys where !current.contains(objectID) {
+                processListeners[objectID] = nil
+                processByID[objectID] = nil
+            }
+            for objectID in objectIDs {
+                if processListeners[objectID] == nil {
+                    // macOS doesn't reliably notify about IsRunningOutput changes (tested on macOS 26/27), but it does
+                    // notify about IsRunning, and by then IsRunningOutput is already up to date. So watch both.
+                    processListeners[objectID] = [
+                        kAudioProcessPropertyIsRunning,
+                        kAudioProcessPropertyIsRunningOutput,
+                        kAudioProcessPropertyDevices,
+                    ].compactMap { selector in
+                        PropertyListener(objectID: objectID, address: AudioObjectPropertyAddress(selector)) { [weak self] in
+                            self?.scheduleProcessReload(objectID)
+                        }
+                    }
                 }
+                if processByID[objectID] == nil || dirty.contains(objectID) {
+                    processByID[objectID] = Self.readProcess(objectID)
+                }
+            }
+        } else {
+            for objectID in dirty where processListeners[objectID] != nil {
+                processByID[objectID] = Self.readProcess(objectID)
             }
         }
 
-        let updated = objectIDs.compactMap(Self.readProcess)
+        let updated = orderedIDs.compactMap { processByID[$0] }
         guard updated != processes else { return }
         processes = updated
         onChange?(updated)

@@ -14,6 +14,10 @@ final class StatusItemController {
     private let panel: MixerPanelController
     private var statusItem: NSStatusItem?
     private var scrollMonitor: Any?
+    private var iconCache: [String: NSImage] = [:]
+
+    /// Fixed width keeps neighboring menu bar icons from shifting as sound waves appear or disappear.
+    private static let statusItemLength: CGFloat = 26
 
     init(model: MixerModel, panel: MixerPanelController) {
         self.model = model
@@ -21,7 +25,7 @@ final class StatusItemController {
     }
 
     func start() {
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        let item = NSStatusBar.system.statusItem(withLength: Self.statusItemLength)
         item.behavior = []
         if let button = item.button {
             button.target = self
@@ -88,15 +92,35 @@ final class StatusItemController {
         withObservationTracking {
             let output = model.output
             let symbol = VolumeSymbol.name(volume: output.volume, isMuted: output.isMuted)
-            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            image?.isTemplate = true
-            statusItem?.button?.image = image
+            statusItem?.button?.image = fixedWidthIcon(named: symbol)
             statusItem?.button?.setAccessibilityValue(
                 output.isMuted ? String(localized: "Muted") : output.volume.formatted(.percent.precision(.fractionLength(0)))
             )
         } onChange: { [weak self] in
             Task { @MainActor in self?.updateIcon() }
         }
+    }
+
+    /// Renders the SF Symbol left-aligned inside a fixed-size template image so the speaker cone stays locked
+    /// in place while 1, 2 or 3 sound waves appear to its right (matching Apple's Sound icon).
+    private func fixedWidthIcon(named symbolName: String) -> NSImage? {
+        if let cached = iconCache[symbolName] {
+            return cached
+        }
+        guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) else { return nil }
+        let canvas = NSSize(width: 20, height: 18)
+        let image = NSImage(size: canvas, flipped: false) { rect in
+            let symbolSize = symbol.size
+            let origin = NSPoint(
+                x: 1,
+                y: round((rect.height - symbolSize.height) / 2)
+            )
+            symbol.draw(in: NSRect(origin: origin, size: symbolSize))
+            return true
+        }
+        image.isTemplate = true
+        iconCache[symbolName] = image
+        return image
     }
 
     /// Volume change for a scroll event. Physically scrolling up (or swiping up) makes it louder, whatever the

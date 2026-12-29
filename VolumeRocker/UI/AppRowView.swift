@@ -5,6 +5,7 @@ struct AppRowView: View {
     let item: AppAudioItem
     let model: MixerModel
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsEqualizer = false
     @State private var showsRouting = false
 
@@ -45,10 +46,12 @@ struct AppRowView: View {
                 if item.isPlaying {
                     LevelMeterView(meter: item.meter)
                         .padding(.leading, 26)
+                        .transition(.opacity)
                 }
             }
         }
         .opacity(item.isPlaying ? 1 : 0.65)
+        .animation(reduceMotion ? nil : MixerPanelView.panelAnimation, value: item.isPlaying)
         .contextMenu { contextMenu }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text(item.name))
@@ -174,16 +177,24 @@ struct RoutingView: View {
 
             Divider()
 
-            ForEach(model.devices.outputs) { device in
-                DeviceRow(
-                    device: device,
-                    direction: .output,
-                    isSelected: device.uid == item.routedDeviceUID,
-                    action: {
-                        model.route(item, to: device.uid)
-                        onDone()
+            FittingScrollLayout(maxHeight: 260) {
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(model.devices.outputs) { device in
+                            DeviceRow(
+                                device: device,
+                                direction: .output,
+                                isSelected: device.uid == item.routedDeviceUID,
+                                action: {
+                                    model.route(item, to: device.uid)
+                                    onDone()
+                                }
+                            )
+                        }
                     }
-                )
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollIndicators(.automatic)
             }
         }
         .padding(12)
