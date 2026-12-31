@@ -16,7 +16,7 @@ struct LevelMeterView: View {
 
     var body: some View {
         LevelMeterRepresentable(meter: meter, isPaused: !isWindowVisible, framesPerSecond: reduceMotion ? 10 : 30)
-            .frame(height: 3)
+            .frame(height: 2)
             .accessibilityHidden(true)
     }
 }
@@ -137,7 +137,7 @@ final class LevelMeterNSView: NSView {
     private func updateColors() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             track.backgroundColor = NSColor.quaternaryLabelColor.cgColor
-            fill.backgroundColor = NSColor.controlAccentColor.cgColor
+            fill.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.7).cgColor
         }
     }
 }

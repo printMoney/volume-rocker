@@ -161,10 +161,12 @@ private struct AppSettingsView: View {
                     }
                 }
                 let candidates = model.apps.filter { !model.excludedAppIDs.contains($0.id) }
-                Menu("Exclude an App…") {
+                Menu {
                     ForEach(candidates) { item in
                         Button(item.name) { model.exclude(appID: item.id) }
                     }
+                } label: {
+                    Label("Exclude an App…", systemImage: "plus")
                 }
                 .disabled(candidates.isEmpty)
             } header: {

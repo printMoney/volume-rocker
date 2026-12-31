@@ -5,6 +5,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-31
+
+### Changed
+
+- Replaced custom inline Output/Input device dropdowns and the per-app Routing popover with native macOS SwiftUI `Menu` pickers (with SF Symbols, checkmarks, automatic edge handling, and native Liquid Glass).
+- Moved the Save Current Mix form from an inline expanding block into a native `.popover` and unified all interactive popovers (Equalizer and Save Profile) under a single presentation state that resets when the panel closes.
+- Standardized all compact menu and action trigger buttons across the mixer panel (`PanelIconLabel`) and aligned all Output, Input, App, and Footer elements onto a single flush margin grid at a compact 320 pt Control Center width.
+- Refined app rows with dimmed muted sliders, tactile mute button hover states, and delicate 2 pt studio hairline level meters; added a 0 dB center hairline to the 10-band equalizer and upgraded its preset picker to an inline checkmark `Picker`.
+- Matched the mixer panel corner radius to 18 pt on macOS 26+ Liquid Glass and lowered `MixerPanel.level` strictly below `.popUpMenu` so native menus and popovers always float cleanly above the panel.
+- Updated light and dark README screenshots to match the refined UI.
+
+### Fixed
+
+- Fixed clipped device rows that could occur when an expanded inline Output or Input device list competed with the app list for vertical space.
+- Fixed multiple app popovers being able to stay open and overlap simultaneously.
+
 ## [0.1.3] - 2026-12-29
 
 ### Added
@@ -87,7 +103,8 @@ The first public release.
 - When an app resumes after being paused for more than 30 seconds, its first few milliseconds may play at its original volume.
 - To choose a specific AirPlay speaker, use Control Center.
 
-[Unreleased]: https://github.com/printMoney/volume-rocker/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/printMoney/volume-rocker/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/printMoney/volume-rocker/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/printMoney/volume-rocker/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/printMoney/volume-rocker/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/printMoney/volume-rocker/compare/v0.1.0...v0.1.1

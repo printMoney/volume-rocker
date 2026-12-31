@@ -20,7 +20,7 @@ struct EqualizerView: View {
                 presetMenu
             }
 
-            HStack(alignment: .top, spacing: 4) {
+            HStack(alignment: .top, spacing: 6) {
                 ForEach(Array(Equalizer.frequencies.enumerated()), id: \.offset) { index, frequency in
                     BandSlider(
                         frequency: frequency,
@@ -28,7 +28,14 @@ struct EqualizerView: View {
                     )
                 }
             }
-            .frame(height: 170)
+            .background(alignment: .center) {
+                // Subtle 0 dB center hairline so boosts and cuts read at a glance.
+                Rectangle()
+                    .fill(.separator.opacity(0.5))
+                    .frame(height: 1)
+                    .padding(.bottom, 16)
+            }
+            .frame(height: 164)
 
             HStack {
                 Text("+12 dB … −12 dB")
@@ -40,15 +47,26 @@ struct EqualizerView: View {
             }
             .controlSize(.small)
         }
-        .padding(16)
-        .frame(width: 400)
+        .padding(14)
+        .frame(width: 384)
     }
 
     private var presetMenu: some View {
         Menu {
-            ForEach(Equalizer.presets) { preset in
-                Button(String(localized: preset.name)) { model.setEqualizer(preset.gains, for: item) }
+            Picker("Preset", selection: Binding(
+                get: { Equalizer.preset(matching: item.equalizer)?.id },
+                set: { id in
+                    if let id, let preset = Equalizer.presets.first(where: { $0.id == id }) {
+                        model.setEqualizer(preset.gains, for: item)
+                    }
+                }
+            )) {
+                ForEach(Equalizer.presets) { preset in
+                    Text(String(localized: preset.name)).tag(Optional(preset.id))
+                }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
         } label: {
             Text(Equalizer.preset(matching: item.equalizer).map { String(localized: $0.name) } ?? String(localized: "Custom"))
         }

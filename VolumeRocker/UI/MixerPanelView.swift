@@ -1,13 +1,21 @@
 import Observation
 import SwiftUI
 
-/// Live geometry shared between `MixerPanelController` and `MixerPanelView`,
-/// so updating screen height limits never replaces the hosting view's `rootView`.
+/// Single source of truth for interactive popovers presented from the mixer panel,
+/// guaranteeing at most one popover can ever be open at a time.
+enum PanelPopover: Equatable {
+    case equalizer(String)
+    case saveProfile
+}
+
+/// Live geometry and presentation state shared between `MixerPanelController` and `MixerPanelView`,
+/// so updates never replace the hosting view's `rootView`.
 @MainActor
 @Observable
 final class PanelLayoutState {
     var maxHeight: CGFloat = 800
     var cardSize: CGSize = .zero
+    var activePopover: PanelPopover?
 }
 
 /// Constrains its child to `maxHeight` without inflating smaller content to fill `maxHeight`.
@@ -48,45 +56,76 @@ struct FittingScrollLayout: Layout {
     }
 }
 
+/// Consistent icon-only trigger label used by every compact menu and action button across the mixer panel
+/// (equalizer, output routing, profiles, settings, quit).
+struct PanelIconLabel: View {
+    let systemName: String
+    var isActive = false
+    @State private var isHovered = false
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(isActive ? AnyShapeStyle(.tint) : (isHovered ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)))
+            .frame(width: 22, height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(isHovered ? AnyShapeStyle(.quaternary.opacity(0.75)) : AnyShapeStyle(.clear))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .onHover { isHovered = $0 }
+    }
+}
+
 /// The panel that opens when you click the menu bar icon.
 struct MixerPanelView: View {
-    nonisolated static let cardWidth: CGFloat = 340
+    /// Matches Apple Control Center module proportions — compact, balanced, zero dead space.
+    nonisolated static let cardWidth: CGFloat = 320
     /// Critically damped spring matching macOS Control Center — crisp, fast, zero overshoot bounce.
     static let panelAnimation: Animation = .spring(duration: 0.26, bounce: 0)
 
     let model: MixerModel
     /// Closes the panel (before opening Settings, for example).
     var onRequestClose: () -> Void = {}
-    /// The tallest the whole panel may be on the current screen (updated live by the panel controller).
+    /// The tallest the whole panel may be on the current screen and active popover state.
     var layoutState = PanelLayoutState()
 
     @Environment(\.openSettings) private var openSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isSavingProfile = false
-    @State private var expandedSection: AudioDirection?
 
     private var motion: Animation? {
         reduceMotion ? nil : Self.panelAnimation
     }
 
+    private var isSavingProfile: Binding<Bool> {
+        Binding(
+            get: { layoutState.activePopover == .saveProfile },
+            set: {
+                layoutState
+                    .activePopover = $0 ? .saveProfile : (layoutState.activePopover == .saveProfile ? nil : layoutState.activePopover)
+            }
+        )
+    }
+
     var body: some View {
         MaxHeightLayout(maxHeight: layoutState.maxHeight) {
-            VStack(alignment: .leading, spacing: 12) {
-                DeviceSectionView(
-                    controller: model.output,
-                    devices: model.devices.outputs,
-                    isExpanded: expansionBinding(for: .output),
-                    onSelect: { model.select($0, for: .output) }
-                )
-
-                if model.showInputControls, model.input.isAvailable {
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
                     DeviceSectionView(
-                        controller: model.input,
-                        devices: model.devices.inputs,
-                        isExpanded: expansionBinding(for: .input),
-                        onSelect: { model.select($0, for: .input) }
+                        controller: model.output,
+                        devices: model.devices.outputs,
+                        onSelect: { model.select($0, for: .output) }
                     )
+
+                    if model.showInputControls, model.input.isAvailable {
+                        DeviceSectionView(
+                            controller: model.input,
+                            devices: model.devices.inputs,
+                            onSelect: { model.select($0, for: .input) }
+                        )
+                    }
                 }
+                .layoutPriority(1)
 
                 if !model.canControlApps {
                     PermissionBanner(model: model)
@@ -95,47 +134,32 @@ struct MixerPanelView: View {
                 }
 
                 Divider()
+                    .opacity(0.6)
+                    .layoutPriority(1)
 
                 appsSection
 
                 Divider()
-
-                if isSavingProfile {
-                    SaveProfileView(model: model, isPresented: $isSavingProfile)
-                        .layoutPriority(1)
-                        .clipped()
-                        .transition(.opacity)
-                }
+                    .opacity(0.6)
+                    .layoutPriority(1)
 
                 footer
                     .layoutPriority(1)
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .frame(width: Self.cardWidth)
         }
         .trackingWindowVisibility()
         .animation(motion, value: model.visibleApps.map(\.id))
         .animation(motion, value: model.canControlApps)
         .animation(motion, value: model.showInputControls)
-        .animation(motion, value: isSavingProfile)
-        .animation(motion, value: expandedSection)
-    }
-
-    private func expansionBinding(for direction: AudioDirection) -> Binding<Bool> {
-        Binding(
-            get: { expandedSection == direction },
-            set: { expanded in
-                withAnimation(motion) {
-                    expandedSection = expanded ? direction : (expandedSection == direction ? nil : expandedSection)
-                }
-            }
-        )
     }
 
     private var appsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             Text("Apps")
-                .font(.subheadline.weight(.semibold))
+                .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
                 .layoutPriority(1)
@@ -146,14 +170,14 @@ struct MixerPanelView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 10)
                     .layoutPriority(1)
             } else {
-                FittingScrollLayout(maxHeight: 460) {
+                FittingScrollLayout(maxHeight: 440) {
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 9) {
                             ForEach(apps) { item in
-                                AppRowView(item: item, model: model)
+                                AppRowView(item: item, model: model, layoutState: layoutState)
                                     .transition(.opacity)
                             }
                         }
@@ -169,39 +193,54 @@ struct MixerPanelView: View {
         Menu {
             if model.profiles.isEmpty {
                 Text("No Profiles Yet")
-            }
-            ForEach(model.profiles) { profile in
-                Button {
-                    model.applyProfile(profile)
-                } label: {
-                    if profile.id == model.activeProfileID {
-                        Label(profile.name, systemImage: "checkmark")
-                    } else {
-                        Text(profile.name)
+            } else {
+                Picker("Profiles", selection: Binding(
+                    get: { model.activeProfileID },
+                    set: { id in
+                        if let id, let profile = model.profiles.first(where: { $0.id == id }) {
+                            model.applyProfile(profile)
+                        }
+                    }
+                )) {
+                    ForEach(model.profiles) { profile in
+                        Text(profile.name).tag(Optional(profile.id))
                     }
                 }
+                .pickerStyle(.inline)
+                .labelsHidden()
             }
             Divider()
-            Button("Save Current Mix…") { isSavingProfile = true }
+            Button {
+                layoutState.activePopover = .saveProfile
+            } label: {
+                Label("Save Current Mix…", systemImage: "plus")
+            }
             if !model.profiles.isEmpty {
-                Button("Manage Profiles…") {
+                Button {
+                    onRequestClose()
                     NSApp.activate()
                     openSettings()
+                } label: {
+                    Label("Manage Profiles…", systemImage: "slider.horizontal.3")
                 }
             }
         } label: {
-            Image(systemName: "square.stack.3d.up")
+            PanelIconLabel(systemName: "square.stack.3d.up", isActive: model.activeProfileID != nil)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+        .popover(isPresented: isSavingProfile, arrowEdge: .top) {
+            SaveProfileView(model: model, isPresented: isSavingProfile)
+        }
         .help(model.activeProfile.map { Text("Profile: \($0.name)") } ?? Text("Profiles"))
         .accessibilityLabel(Text("Profiles"))
         .accessibilityValue(model.activeProfile.map { Text($0.name) } ?? Text("None"))
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 4) {
             Toggle("Show Recent Apps", isOn: Binding(
                 get: { model.showRecentApps },
                 set: { model.showRecentApps = $0 }
@@ -211,30 +250,33 @@ struct MixerPanelView: View {
 
             Spacer()
 
-            profilesMenu
+            HStack(spacing: 2) {
+                profilesMenu
 
-            Button {
-                onRequestClose()
-                NSApp.activate()
-                openSettings()
-            } label: {
-                Image(systemName: "gearshape")
-            }
-            .keyboardShortcut(",")
-            .help(Text("Settings…"))
-            .accessibilityLabel(Text("Settings"))
+                Button {
+                    onRequestClose()
+                    NSApp.activate()
+                    openSettings()
+                } label: {
+                    PanelIconLabel(systemName: "gearshape")
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(",")
+                .help(Text("Settings…"))
+                .accessibilityLabel(Text("Settings"))
 
-            Button {
-                NSApp.terminate(nil)
-            } label: {
-                Image(systemName: "power")
+                Button {
+                    NSApp.terminate(nil)
+                } label: {
+                    PanelIconLabel(systemName: "power")
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("q")
+                .help(Text("Quit Volume Rocker"))
+                .accessibilityLabel(Text("Quit Volume Rocker"))
             }
-            .keyboardShortcut("q")
-            .help(Text("Quit Volume Rocker"))
-            .accessibilityLabel(Text("Quit Volume Rocker"))
+            .padding(.trailing, -3)
         }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
     }
 }
 
@@ -243,16 +285,28 @@ struct MuteButton: View {
     let isMuted: Bool
     let symbol: String
     let label: Text
+    var fontSize: CGFloat = 13
     let action: () -> Void
+
+    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .frame(width: 18, alignment: .leading)
+                .font(.system(size: fontSize, weight: .medium))
+                .frame(width: 18, height: 18, alignment: .leading)
                 .contentTransition(.symbolEffect(.replace))
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(isHovered ? AnyShapeStyle(.quaternary.opacity(0.65)) : AnyShapeStyle(.clear))
+                        .padding(.horizontal, -3)
+                        .padding(.vertical, -2)
+                )
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .foregroundStyle(isMuted ? Color.secondary : Color.primary)
+        .onHover { isHovered = $0 }
         .accessibilityLabel(isMuted ? Text("Unmute \(label)") : Text("Mute \(label)"))
         .help(isMuted ? Text("Unmute") : Text("Mute"))
     }
@@ -263,7 +317,7 @@ struct PermissionBanner: View {
     let model: MixerModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Label("Permission Needed", systemImage: "lock.shield")
                 .font(.callout.weight(.semibold))
             Text("To change the volume of individual apps, allow Volume Rocker to access system audio.")
@@ -294,7 +348,7 @@ struct PermissionBanner: View {
     }
 }
 
-/// Inline form for saving the current mix as a profile.
+/// Native popover form for saving the current mix as a profile.
 struct SaveProfileView: View {
     let model: MixerModel
     @Binding var isPresented: Bool
@@ -304,9 +358,10 @@ struct SaveProfileView: View {
     @FocusState private var isNameFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Save Current Mix")
-                .font(.subheadline.weight(.semibold))
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
             TextField("Profile Name, e.g. Work", text: $name)
                 .textFieldStyle(.roundedBorder)
                 .focused($isNameFocused)
@@ -330,6 +385,8 @@ struct SaveProfileView: View {
             }
             .controlSize(.small)
         }
+        .padding(14)
+        .frame(width: 252)
         .onAppear { isNameFocused = true }
     }
 

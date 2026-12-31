@@ -15,7 +15,7 @@ final class MixerPanelController {
     var onVisibilityChange: ((Bool) -> Void)?
 
     private let model: MixerModel
-    private let layoutState = PanelLayoutState()
+    let layoutState = PanelLayoutState()
     private(set) var panel: MixerPanel?
     private var outsideClickMonitor: Any?
     /// When the panel was last closed by a click outside it.
@@ -26,7 +26,13 @@ final class MixerPanelController {
     static let horizontalMargin: CGFloat = 24
     static let topMargin: CGFloat = 8
     static let bottomMargin: CGFloat = 28
-    static let cornerRadius: CGFloat = 16
+    static var cornerRadius: CGFloat {
+        if #available(macOS 26.0, *) {
+            return 18
+        }
+        return 16
+    }
+
     private static let gap: CGFloat = 6
 
     init(model: MixerModel) {
@@ -100,6 +106,7 @@ final class MixerPanelController {
     }
 
     func close() {
+        layoutState.activePopover = nil
         guard let panel, panel.isVisible else { return }
         panel.orderOut(nil)
         if let outsideClickMonitor {
@@ -149,7 +156,8 @@ final class MixerPanelController {
             defer: true
         )
         panel.isFloatingPanel = true
-        panel.level = .popUpMenu
+        // Sit strictly below `.popUpMenu` so native SwiftUI `Menu`s and popovers always float above the panel.
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue - 1)
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.isMovable = false

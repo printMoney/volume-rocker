@@ -4,8 +4,8 @@ import Testing
 @testable import VolumeRocker
 
 /// Opens the real mixer panel under a stand-in menu bar icon and checks that the visible glass card always
-/// stays pinned below the menu bar, fits on screen, never jumps its top edge, and never resizes the panel
-/// window while open.
+/// stays pinned below the menu bar, fits on screen, never jumps its top edge, never resizes the panel
+/// window while open, and resets popover presentation state cleanly on close.
 @MainActor
 @Suite(.needsInteractiveSession)
 struct PanelLayoutTests {
@@ -55,7 +55,7 @@ struct PanelLayoutTests {
         model.output.setPreview(deviceName: "Speakers", volume: 0.5)
         model.input.setPreview(deviceName: "Microphone", volume: 0.5)
         model.apps = [previewItem("One")]
-        model.devices.start() // the Mac's real devices, so expanding the device list adds real rows
+        model.devices.start()
 
         // A stand-in for the menu bar icon, placed in the menu bar area at the top right.
         let iconWindow = NSWindow(
@@ -76,53 +76,27 @@ struct PanelLayoutTests {
         let panel = try #require(controller.panel)
         let initialPanelFrame = panel.frame
         let initialTop = controller.cardFrame.maxY
+        let smallHeight = controller.cardFrame.height
         try verifyCard("small", controller: controller, visible: visible, expectedTop: initialTop, expectedPanelFrame: initialPanelFrame)
 
         // Grow the content a lot while the panel is open.
         model.apps = (1 ... 12).map { previewItem("App \($0)") }
         try await settle()
+        #expect(controller.cardFrame.height > smallHeight, "adding apps should grow the card")
         try verifyCard("grown", controller: controller, visible: visible, expectedTop: initialTop, expectedPanelFrame: initialPanelFrame)
 
         model.apps = [previewItem("One")]
         try await settle()
+        #expect(abs(controller.cardFrame.height - smallHeight) < 1, "removing apps should restore card height")
         try verifyCard("shrunk", controller: controller, visible: visible, expectedTop: initialTop, expectedPanelFrame: initialPanelFrame)
 
-        // Click the "Output" header to expand the device list (animated), like a user would.
-        let before = controller.cardFrame.height
-        try clickHeader(of: panel)
-        try await settle()
-        try await Task.sleep(for: .milliseconds(450))
-        try await settle()
-        #expect(controller.cardFrame.height > before, "expanding the device list should make the card taller")
-        try verifyCard("expanded", controller: controller, visible: visible, expectedTop: initialTop, expectedPanelFrame: initialPanelFrame)
-
-        // Click again to collapse it and verify smooth return with zero top jump.
-        try clickHeader(of: panel)
-        try await settle()
-        try await Task.sleep(for: .milliseconds(450))
-        try await settle()
-        #expect(abs(controller.cardFrame.height - before) < 1, "collapsing should return card to its original height")
-        try verifyCard(
-            "collapsed",
-            controller: controller,
-            visible: visible,
-            expectedTop: initialTop,
-            expectedPanelFrame: initialPanelFrame
-        )
-    }
-
-    private func clickHeader(of panel: NSPanel) throws {
-        let headerPoint = NSPoint(
-            x: panel.frame.width / 2,
-            y: panel.frame.height - MixerPanelController.topMargin - 32
-        )
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try #require(NSEvent.mouseEvent(
-                with: type, location: headerPoint, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: panel.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            ))
-            panel.sendEvent(event)
-        }
+        // Single-popover presentation state stays mutually exclusive and resets when the panel closes.
+        controller.layoutState.activePopover = .equalizer("test.One")
+        #expect(controller.layoutState.activePopover == .equalizer("test.One"))
+        controller.layoutState.activePopover = .saveProfile
+        #expect(controller.layoutState.activePopover == .saveProfile)
+        controller.close()
+        #expect(controller.layoutState.activePopover == nil)
     }
 
     @Test func appListShrinksWhenScreenSpaceIsTight() async throws {
