@@ -1,8 +1,8 @@
 # Homebrew cask, as published in github.com/printMoney/homebrew-tap (Casks/volume-rocker.rb).
 # The release workflow updates `version` and `sha256` there automatically when HOMEBREW_TAP_TOKEN is set.
 cask "volume-rocker" do
-  version "0.1.2"
-  sha256 "8af97fb0ec1516c18623aa8272e7fb547ff8107d0719f6d02bdda5e87a2cd882"
+  version "0.1.4"
+  sha256 "d7b98f370bd88585f09e55fc090f1130007c4645c78ec40390d5d87577a82191"
 
   url "https://github.com/printMoney/volume-rocker/releases/download/v#{version}/VolumeRocker-#{version}.dmg"
   name "Volume Rocker"
